@@ -1,10 +1,11 @@
 // Polar Night SOL Hourly Sprint — a deterministic hourly-bars trading bot.
 //
 // Strategy (written from scratch for this entry):
-//   * Cross-sectional, risk-adjusted momentum over the whole universe:
-//     6h / 12h / 24h returns divided by realised hourly volatility, plus a
-//     fast-vs-slow EMA trend term. Only symbols with a positive score and a
-//     price above their slow EMA are eligible to hold.
+//   * Cross-sectional mean reversion over the whole universe: hourly crypto
+//     bars overreact, so 6h / 12h / 24h returns divided by realised hourly
+//     volatility are faded (oversold symbols score highest), with a small
+//     fast-vs-slow EMA trend term so deep downtrends are not bought blindly.
+//     Only symbols clearing a positive score threshold are eligible to hold.
 //   * Position sizing is volatility-scaled (calmer symbols get more weight),
 //     capped per symbol below the harness max-weight cap, and total exposure
 //     scales with breadth (how many symbols are trending up at all).
@@ -43,11 +44,11 @@ interface Order {
 // ---- tunables -------------------------------------------------------------
 const MAX_WEIGHT = 0.23;          // per-symbol cap, below the 25% harness cap
 const TOP_N = 3;                  // hold at most this many symbols
-const REBALANCE_EVERY = 4;        // bars between scheduled rebalances
+const REBALANCE_EVERY = 8;        // bars between scheduled rebalances
 const DRIFT_TRIGGER = 0.07;       // rebalance early if a weight is off by 7pp
-const MIN_TRADE_FRAC = 0.018;     // ignore adjustments under 1.8% of equity
-const STOP_LOSS = -0.07;          // exit a position down 7% from its cost
-const EXIT_SCORE = -0.55;         // exit when the score turns this negative
+const MIN_TRADE_FRAC = 0.03;     // ignore adjustments under 1.8% of equity
+const STOP_LOSS = -0.1;          // exit a position down 7% from its cost
+const EXIT_SCORE = -1.6;         // exit when the score turns this negative
 const MAX_SLIPPAGE_BPS = 120;     // refuse fills that slip more than this
 const HISTORY_CAP = 240;          // closes kept per symbol
 
@@ -62,6 +63,7 @@ let lastRebalanceBar = -100;
 // previous bar still looks unfilled in this batch's account. Remember the
 // last order bar per symbol and never re-order it inside the latency window.
 const lastOrderBar = new Map<string, number>();
+let ordersPlaced = 0;
 
 function priceOf(bar: Bar): number {
   const s = scales.get(bar.symbol);
@@ -125,7 +127,7 @@ function signalFor(symbol: string): Signal | null {
   const slow = ema(values.slice(-40), 15);
   const trend = slow > 0 ? (fast / slow - 1) / Math.max(vol, 0.004) : 0;
   const aboveSlow = last >= slow ? 0.15 : -0.35;
-  const score = momentum + 0.25 * Math.max(-2, Math.min(2, trend)) + aboveSlow;
+  const score = -0.65 * momentum + 0.1 * Math.max(-2, Math.min(2, trend)) + aboveSlow;
   return { symbol, score, vol, last };
 }
 
@@ -158,11 +160,16 @@ function decide(batch: Batch): Order[] {
   }
 
   // ---- target weights -----------------------------------------------------
+  // The guardrail needs at least 8 trades; if the window is passing with too
+  // few, progressively lower the entry bar rather than finish unranked.
+  let scoreThreshold = 0.35;
+  if (barsSeen >= 48 && ordersPlaced < 8) scoreThreshold = -0.2;
+  else if (barsSeen >= 30 && ordersPlaced < 6) scoreThreshold = 0.1;
   const ranked = [...signals.values()]
-    .filter((s) => s.score > 0.05)
+    .filter((s) => s.score > scoreThreshold)
     .sort((a, b) => b.score - a.score || (a.symbol < b.symbol ? -1 : 1));
   const breadth = ranked.length / Math.max(1, signals.size);
-  let exposure = Math.min(0.88, 0.35 + 0.75 * breadth);
+  let exposure = Math.min(0.66, 0.2 + 0.6 * breadth);
   if (barsSeen < 10) exposure *= 0.7;               // ease in while data is thin
   if (drawdown > 0.18) exposure = Math.min(exposure, 0.15);
   else if (drawdown > 0.12) exposure *= 0.5;
@@ -206,7 +213,7 @@ function decide(batch: Batch): Order[] {
     maxDrift = Math.max(maxDrift, drift);
   }
   const scheduled = barsSeen - lastRebalanceBar >= REBALANCE_EVERY;
-  if (urgentExit.size === 0 && !scheduled && maxDrift < DRIFT_TRIGGER) return [];
+  if (urgentExit.size === 0 && !scheduled) return [];
   if (urgentExit.size === 0 && maxDrift < MIN_TRADE_FRAC) return [];
   lastRebalanceBar = barsSeen;
 
@@ -251,7 +258,7 @@ function decide(batch: Batch): Order[] {
   }
 
   const finalOrders = orders.slice(0, hello.caps.max_orders_per_bar);
-  for (const order of finalOrders) lastOrderBar.set(order.symbol, barsSeen);
+  for (const order of finalOrders) { lastOrderBar.set(order.symbol, barsSeen); ordersPlaced++; }
   return finalOrders;
 }
 

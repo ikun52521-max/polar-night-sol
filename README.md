@@ -8,9 +8,9 @@ An entry for the [Polar Night SOL Hourly Sprint](https://make.fun/competitions/u
 
 ## Strategy
 
-- **Risk-adjusted cross-sectional momentum**: 6h/12h/24h returns divided by realised hourly volatility, plus a fast-vs-slow EMA trend term. Only symbols with a positive score above their slow EMA are eligible.
+- **Risk-adjusted cross-sectional mean reversion**: hourly bars overreact, so 6h/12h/24h returns divided by realised hourly volatility are faded — oversold symbols score highest — with a small fast-vs-slow EMA trend term so deep downtrends are not bought blindly. Only symbols clearing a positive score threshold are eligible (the bar lowers late in the window if too few trades have placed, protecting the 8-trade guardrail).
 - **Volatility-scaled sizing**: the top 3 symbols get softmax weights tilted toward calmer names, capped at 23% each (below the 25% harness cap); total exposure scales with market breadth.
-- **Fee-aware rebalancing**: trades happen on a 4-bar cadence or on large drift, and only when the adjustment is worth the round-trip cost. A 7% per-position stop-loss and strongly negative scores exit immediately.
+- **Fee-aware rebalancing**: trades happen on an 8-bar cadence, and only when the adjustment is worth the round-trip cost. A 10% per-position stop-loss and strongly negative scores exit immediately.
 - **Drawdown guard**: exposure halves past 12% peak-to-trough drawdown and cuts to one small position past 18%, inside the 25% guardrail.
 - **Latency-safe**: orders fill one bar after decision, so a symbol is never re-ordered inside that window.
 - Fully deterministic: no randomness, no clock, no network, no file I/O.
